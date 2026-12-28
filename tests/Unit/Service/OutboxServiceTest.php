@@ -10,12 +10,13 @@ declare(strict_types=1);
 namespace OCA\Mail\Tests\Unit\Service;
 
 use ChristophWurst\Nextcloud\Testing\TestCase;
-use OC\EventDispatcher\EventDispatcher;
 use OCA\Mail\Account;
 use OCA\Mail\Db\LocalAttachment;
 use OCA\Mail\Db\LocalMessage;
 use OCA\Mail\Db\LocalMessageMapper;
 use OCA\Mail\Db\MailAccount;
+use OCA\Mail\Db\Mailbox;
+use OCA\Mail\Db\Message;
 use OCA\Mail\Db\Recipient;
 use OCA\Mail\Exception\ClientException;
 use OCA\Mail\Exception\ServiceException;
@@ -68,7 +69,6 @@ final class OutboxServiceTest extends TestCase {
 		$this->outboxService = new OutboxService(
 			$this->mapper,
 			$this->attachmentService,
-			$this->createMock(EventDispatcher::class),
 			$this->mailManager,
 			$this->accountService,
 			$this->timeFactory,
@@ -116,6 +116,78 @@ final class OutboxServiceTest extends TestCase {
 			]);
 
 		$this->outboxService->getMessages($this->userId);
+	}
+
+	public function testHandleDraft(): void {
+		$mailAccount = new MailAccount();
+		$mailAccount->setUserId('linus');
+		$mailAccount->setDraftsMailboxId(123);
+		$account = new Account($mailAccount);
+		$message = new Message();
+		$mailbox = new Mailbox();
+
+		$this->mailManager->expects(self::once())
+			->method('getMessage')
+			->with('linus', 1)
+			->willReturn($message);
+		$this->mailManager->expects(self::once())
+			->method('getMailbox')
+			->with('linus', 123)
+			->willReturn($mailbox);
+		$this->mailManager->expects(self::once())
+			->method('purgeMessages')
+			->with($account, $mailbox, $message);
+
+		$this->outboxService->handleDraft($account, 1);
+	}
+
+	public function testHandleDraftNoDraftsMailboxSet(): void {
+		$mailAccount = new MailAccount();
+		$mailAccount->setUserId('linus');
+
+		$this->mailManager->method('getMessage')
+			->willReturn(new Message());
+		$this->mailManager->expects(self::never())
+			->method('purgeMessages');
+		$this->logger->expects(self::once())
+			->method('warning');
+
+		$this->outboxService->handleDraft(new Account($mailAccount), 1);
+	}
+
+	public function testHandleDraftMailboxNotFound(): void {
+		$mailAccount = new MailAccount();
+		$mailAccount->setUserId('linus');
+		$mailAccount->setDraftsMailboxId(123);
+
+		$this->mailManager->method('getMessage')
+			->willReturn(new Message());
+		$this->mailManager->method('getMailbox')
+			->willThrowException(new ClientException());
+		$this->mailManager->expects(self::never())
+			->method('purgeMessages');
+		$this->logger->expects(self::once())
+			->method('error');
+
+		$this->outboxService->handleDraft(new Account($mailAccount), 1);
+	}
+
+	public function testHandleDraftPurgeFails(): void {
+		$mailAccount = new MailAccount();
+		$mailAccount->setUserId('linus');
+		$mailAccount->setDraftsMailboxId(123);
+
+		$this->mailManager->method('getMessage')
+			->willReturn(new Message());
+		$this->mailManager->method('getMailbox')
+			->willReturn(new Mailbox());
+		$this->mailManager->expects(self::once())
+			->method('purgeMessages')
+			->willThrowException(new ServiceException());
+		$this->logger->expects(self::once())
+			->method('error');
+
+		$this->outboxService->handleDraft(new Account($mailAccount), 1);
 	}
 
 	public function testGetMessagesNoneFound(): void {

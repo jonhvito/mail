@@ -13,7 +13,6 @@ use OCA\Mail\Account;
 use OCA\Mail\Db\LocalMessage;
 use OCA\Mail\Db\LocalMessageMapper;
 use OCA\Mail\Db\Recipient;
-use OCA\Mail\Events\OutboxMessageCreatedEvent;
 use OCA\Mail\Exception\ClientException;
 use OCA\Mail\Exception\ServiceException;
 use OCA\Mail\Protocol\ProtocolFactory;
@@ -22,15 +21,11 @@ use OCA\Mail\Service\Attachment\AttachmentService;
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception;
-use OCP\EventDispatcher\IEventDispatcher;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
 class OutboxService {
 	public const MAX_RETRY_PERIOD = 24 * 60 * 60;
-
-	/** @var IEventDispatcher */
-	private $eventDispatcher;
 
 	/** @var ITimeFactory */
 	private $timeFactory;
@@ -38,7 +33,6 @@ class OutboxService {
 	public function __construct(
 		private LocalMessageMapper $mapper,
 		private AttachmentService $attachmentService,
-		IEventDispatcher $eventDispatcher,
 		private MailManager $mailManager,
 		private AccountService $accountService,
 		ITimeFactory $timeFactory,
@@ -46,7 +40,6 @@ class OutboxService {
 		private Chain $sendChain,
 		private ProtocolFactory $protocolFactory,
 	) {
-		$this->eventDispatcher = $eventDispatcher;
 		$this->timeFactory = $timeFactory;
 	}
 
@@ -157,10 +150,20 @@ class OutboxService {
 	 */
 	public function handleDraft(Account $account, int $draftId): void {
 		$message = $this->mailManager->getMessage($account->getUserId(), $draftId);
-		$this->eventDispatcher->dispatch(
-			OutboxMessageCreatedEvent::class,
-			new OutboxMessageCreatedEvent($account, $message)
-		);
+		$draftsMailboxId = $account->getMailAccount()->getDraftsMailboxId();
+		if ($draftsMailboxId === null) {
+			$this->logger->warning("Account has no drafts mailbox set, can't delete the draft");
+			return;
+		}
+
+		try {
+			// TODO: the UID could be from another mailbox
+			$draftsMailbox = $this->mailManager->getMailbox($account->getUserId(), $draftsMailboxId);
+			$this->mailManager->purgeMessages($account, $draftsMailbox, $message);
+		} catch (ClientException|ServiceException $e) {
+			// The message can still be saved if the old draft is left behind
+			$this->logger->error('Could not delete draft', ['exception' => $e]);
+		}
 	}
 
 	/**
